@@ -1,41 +1,36 @@
-# MUG 4 MUG — Discord bot starter
+# MUG 4 MUG
+
+A consent-first Discord bot starter.
 
 ## Included
-- Discord.js v14 bot entry point
-- Render Web Service health-check HTTP endpoint
-- Slash-command loader
-- Slash-command deployment script
-- `/panel`, `/rules`, `/report`, and `/mug-submit` starter commands
-- Placeholder exchange, moderation, and database modules
+- `/panel` for moderators to post a member selector
+- Private invitation with accept/decline
+- Private channel for two participants after acceptance
+- `/rules`
+- `/report` to the configured review channel
+- `/mug-submit` status message
 
-## Important status
-This is a starter project, not a complete photo-exchange system.
-`/mug-submit` intentionally does not store or forward photos. The member-selection,
-acceptance, private-channel, two-party consent, moderator approval, and removal
-workflow must be implemented and tested before real photo exchanges are enabled.
+## Important limitations
+This starter does **not** collect, store, review, forward, or publish photos. Photo exchange and public posting are intentionally disabled. Do not enable photo handling without a careful consent and moderation workflow. Only appropriate, non-intimate content should ever be allowed.
 
-## GitHub setup
-1. Upload the contents of this folder to the root of your `Mug4mug` repository.
-2. Make sure `commands` is a folder containing the `.js` files.
-3. Do not upload `.env` or your Discord token.
-4. Keep `.env.example` as a blank template.
+The invitation is sent by DM. The bot needs permission to create channels and manage channel permissions. If a member has DMs disabled, they may not receive the invitation.
 
-## Local command registration
-Create a local `.env` file using `.env.example`, fill in the values privately,
-then run:
+## Setup
+1. Install Node.js 20 or newer.
+2. Run `npm install`.
+3. Copy `.env.example` to `.env` and fill in the values locally. Never upload `.env` or share your bot token.
+4. In Discord Developer Portal, enable the bot and invite it with `bot` and `applications.commands` scopes. Give it View Channels, Send Messages, Embed Links, Manage Channels, and Manage Roles only as needed.
+5. Run `npm run deploy` locally to register slash commands.
+6. Run `npm start` locally, or deploy to Render with Build Command `npm install` and Start Command `npm start`.
+7. On Render, add the environment variables from `.env.example` in the service dashboard. Do not commit secrets.
 
-```bash
-npm install
-npm run deploy
-npm start
-```
+## Environment variables
+- `DISCORD_TOKEN`: bot token
+- `CLIENT_ID`: application ID
+- `GUILD_ID`: server ID for guild command registration
+- `MOD_ROLE_ID`: moderator role ID
+- `MUG_REVIEW_CHANNEL_ID`: private moderator report channel ID
+- `MUG_PUBLIC_CHANNEL_ID`: reserved for a future consent-based publishing feature; unused here
 
-The deploy script registers guild slash commands using `CLIENT_ID` and `GUILD_ID`.
-
-## Render Web Service
-- Build command: `npm install`
-- Start command: `npm start`
-- Environment variables: `DISCORD_TOKEN`, `CLIENT_ID`, `GUILD_ID`,
-  `MOD_ROLE_ID`, `MUG_REVIEW_CHANNEL_ID`, `MUG_PUBLIC_CHANNEL_ID`
-
-The HTTP health endpoint listens on `PORT` (or 3000 locally).
+## Render note
+The default filesystem on a typical Render web service may not be durable across deploys/restarts. This starter does not persist exchange records. Use a durable database before depending on records.
