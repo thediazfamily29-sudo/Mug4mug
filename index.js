@@ -1,10 +1,10 @@
-
 require('dotenv').config();
 
 const {
     Client,
     GatewayIntentBits,
-    Collection
+    Collection,
+    Events
 } = require('discord.js');
 
 const fs = require('node:fs');
@@ -19,6 +19,7 @@ const client = new Client({
 
 client.commands = new Collection();
 
+// Load command files
 const commandsPath = path.join(__dirname, 'commands');
 
 if (fs.existsSync(commandsPath)) {
@@ -26,29 +27,44 @@ if (fs.existsSync(commandsPath)) {
         .filter(file => file.endsWith('.js'));
 
     for (const file of commandFiles) {
-        const command = require(
-            path.join(commandsPath, file)
-        );
+        const filePath = path.join(commandsPath, file);
 
-        client.commands.set(
-            command.data.name,
-            command
-        );
+        try {
+            const command = require(filePath);
+
+            if (!command.data || !command.execute) {
+                console.error(`Invalid command file: ${file}`);
+                continue;
+            }
+
+            client.commands.set(command.data.name, command);
+            console.log(`Loaded command: /${command.data.name}`);
+        } catch (error) {
+            console.error(`Failed to load ${file}:`, error);
+        }
     }
+} else {
+    console.log('The commands folder does not exist.');
 }
 
-client.once('ready', () => {
-    console.log(`MUG 4 MUG online as ${client.user.tag}`);
+// Bot ready
+client.once(Events.ClientReady, readyClient => {
+    console.log(`MUG 4 MUG online as ${readyClient.user.tag}`);
+    console.log(`Loaded ${client.commands.size} commands.`);
 });
 
-client.on('interactionCreate', async interaction => {
+// Handle slash commands
+client.on(Events.InteractionCreate, async interaction => {
     if (!interaction.isChatInputCommand()) return;
 
-    const command = client.commands.get(
-        interaction.commandName
-    );
+    const command = client.commands.get(interaction.commandName);
 
-    if (!command) return;
+    if (!command) {
+        return interaction.reply({
+            content: 'This command is not loaded yet.',
+            ephemeral: true
+        });
+    }
 
     try {
         await command.execute(interaction, client);
@@ -68,6 +84,7 @@ client.on('interactionCreate', async interaction => {
     }
 });
 
+// Token check
 if (!process.env.DISCORD_TOKEN) {
     throw new Error('DISCORD_TOKEN is missing.');
 }
