@@ -1,4 +1,3 @@
-
 const { Events } = require('discord.js');
 const { isModerator } = require('../handlers/moderation');
 const exchange = require('../handlers/exchange');
