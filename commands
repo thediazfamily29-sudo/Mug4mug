@@ -1,6 +1,23 @@
 Mug4mug/
+│
 ├── commands/
+│   ├── panel.js
+│   ├── mug-submit.js
+│   ├── rules.js
+│   └── report.js
+│
+├── handlers/
+│   ├── exchange.js
+│   └── moderation.js
+│
+├── database/
+│   └── database.js
+│
+├── events/
+│   └── interactionCreate.js
+│
 ├── index.js
 ├── deploy-commands.js
 ├── package.json
-└── .env.example
+├── .env.example
+└── .gitignore
