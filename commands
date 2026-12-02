@@ -1,4 +1,6 @@
-commands/
-├── panel.js
-├── mug-submit.js
-└── rules.js
+Mug4mug/
+├── commands/
+├── index.js
+├── deploy-commands.js
+├── package.json
+└── .env.example
