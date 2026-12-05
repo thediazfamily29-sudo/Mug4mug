@@ -1,3 +1,4 @@
+
 const {
     ChannelType,
     PermissionFlagsBits,
@@ -7,17 +8,20 @@ const {
 } = require('discord.js');
 
 const database = require('../database/database');
-const { randomUUID } = require('crypto');
+
+// =============================================
+// CREATE EXCHANGE INVITATION
+// =============================================
 
 async function createRequest(interaction, target) {
     if (!interaction.guild) {
         return interaction.reply({
-            content: 'This command must be used in the server.',
+            content: 'This must be used inside a server.',
             ephemeral: true
         });
     }
 
-    if (target.id === interaction.user.id || target.bot) {
+    if (!target || target.bot || target.id === interaction.user.id) {
         return interaction.reply({
             content: 'Please select another server member.',
             ephemeral: true
@@ -26,45 +30,72 @@ async function createRequest(interaction, target) {
 
     const row = new ActionRowBuilder().addComponents(
         new ButtonBuilder()
-            .setCustomId(`mug_accept:${interaction.guild.id}:${interaction.user.id}`)
+            .setCustomId(
+                `mug_accept:${interaction.guild.id}:${interaction.user.id}:${target.id}`
+            )
             .setLabel('Accept')
             .setStyle(ButtonStyle.Success),
 
         new ButtonBuilder()
-            .setCustomId(`mug_decline:${interaction.guild.id}:${interaction.user.id}`)
+            .setCustomId(
+                `mug_decline:${interaction.guild.id}:${interaction.user.id}:${target.id}`
+            )
             .setLabel('Decline')
             .setStyle(ButtonStyle.Danger)
     );
 
     try {
         await target.send({
-            content: `${interaction.user.username} invited you to MUG 4 MUG. Do you accept?`,
+            content:
+                `**MUG 4 MUG INVITATION**\n\n` +
+                `${interaction.user.username} invited you to participate.\n\n` +
+                `Would you like to accept?`,
             components: [row]
         });
 
         return interaction.reply({
-            content: 'Invitation sent!',
+            content: `Your invitation was sent to ${target.username}.`,
             ephemeral: true
         });
-    } catch {
+
+    } catch (error) {
+        console.error('[INVITATION ERROR]', error);
+
         return interaction.reply({
-            content: 'I could not DM that member. They may have DMs disabled.',
+            content: 'I could not DM that member. Their DMs may be disabled.',
             ephemeral: true
         });
     }
 }
 
-async function handleDecision(interaction, decision, guildId, inviterId) {
+// =============================================
+// ACCEPT OR DECLINE INVITATION
+// =============================================
+
+async function handleDecision(
+    interaction,
+    decision,
+    guildId,
+    inviterId,
+    targetId
+) {
+    if (interaction.user.id !== targetId) {
+        return interaction.reply({
+            content: 'This invitation was not sent to you.',
+            ephemeral: true
+        });
+    }
+
     if (interaction.user.id === inviterId) {
         return interaction.reply({
-            content: 'You cannot accept or decline your own invitation.',
+            content: 'You cannot accept your own invitation.',
             ephemeral: true
         });
     }
 
     if (decision === 'decline') {
         return interaction.update({
-            content: 'Invitation declined.',
+            content: 'You declined the MUG 4 MUG invitation.',
             components: []
         });
     }
@@ -75,17 +106,22 @@ async function handleDecision(interaction, decision, guildId, inviterId) {
 
     if (!guild) {
         return interaction.reply({
-            content: 'I could not find the original server.',
+            content: 'The original server could not be found.',
             ephemeral: true
         });
     }
 
-    const inviter = await guild.members.fetch(inviterId).catch(() => null);
-    const participant = await guild.members.fetch(interaction.user.id).catch(() => null);
+    const inviter = await guild.members
+        .fetch(inviterId)
+        .catch(() => null);
+
+    const participant = await guild.members
+        .fetch(targetId)
+        .catch(() => null);
 
     if (!inviter || !participant) {
         return interaction.reply({
-            content: 'Both participants must still be members of the server.',
+            content: 'Both participants must still be server members.',
             ephemeral: true
         });
     }
@@ -125,10 +161,12 @@ async function handleDecision(interaction, decision, guildId, inviterId) {
             }
         ];
 
-        // Allow the moderator role to access the exchange.
-        if (process.env.MOD_ROLE_ID) {
+        const moderatorRoleId = process.env.MOD_ROLE_ID;
+
+        if (moderatorRoleId &&
+            guild.roles.cache.has(moderatorRoleId)) {
             permissionOverwrites.push({
-                id: process.env.MOD_ROLE_ID,
+                id: moderatorRoleId,
                 allow: [
                     PermissionFlagsBits.ViewChannel,
                     PermissionFlagsBits.SendMessages,
@@ -137,68 +175,92 @@ async function handleDecision(interaction, decision, guildId, inviterId) {
             });
         }
 
+        const safeUsername = participant.user.username
+            .toLowerCase()
+            .replace(/[^a-z0-9-]/g, '')
+            .slice(0, 70) || 'member';
+
         channel = await guild.channels.create({
-            name: `mug-${participant.user.username}`
-                .toLowerCase()
-                .replace(/[^a-z0-9-]/g, '')
-                .slice(0, 85),
+            name: `mug-${safeUsername}`,
             type: ChannelType.GuildText,
             permissionOverwrites
         });
 
-        // Save the exchange using its channel ID.
+        // Save exchange using the channel ID.
         database.createExchange(
             channel.id,
             inviter.id,
             participant.id
         );
 
+        // Cancellation button.
+        const cancelRow = new ActionRowBuilder().addComponents(
+            new ButtonBuilder()
+                .setCustomId('mug_cancel')
+                .setLabel('Cancel Exchange')
+                .setStyle(ButtonStyle.Danger)
+        );
+
         await channel.send({
             content: [
-                `Welcome to your private MUG 4 MUG exchange, ${inviter} and ${participant}!`,
+                `Welcome to your private MUG 4 MUG exchange!`,
                 '',
-                '**Your exchange has been created.**',
-                'Both participants must submit their own appropriate, non-identifying avatar or artwork.',
+                `${inviter} and ${participant}`,
                 '',
-                'Submissions must remain private during review.',
-                'Both participants must explicitly consent before publication.',
-                'A moderator must approve both submissions before a poll can be posted.',
+                '**EXCHANGE RULES**',
+                '1. Both participants must submit their own non-identifying avatar or artwork.',
+                '2. Submissions are sent privately for moderator review.',
+                '3. Both participants must explicitly consent before publication.',
+                '4. A moderator must approve both submissions.',
+                '5. No face photos, personal videos, or identifying images.',
                 '',
-                'You can cancel your participation at any time.'
+                'You can cancel your participation using the button below.',
+                '',
+                'Have fun!'
             ].join('\n'),
-            allowedMentions: { users: [inviter.id, participant.id] }
+            components: [cancelRow],
+            allowedMentions: {
+                users: [inviter.id, participant.id]
+            }
         });
 
         return interaction.update({
-            content: `You accepted! Your private exchange channel is ${channel}.`,
+            content: `You accepted! Your private exchange is ready: ${channel}`,
             components: []
         });
 
     } catch (error) {
-        console.error('Exchange creation error:', error);
+        console.error('[EXCHANGE CREATION ERROR]', error);
 
         if (channel) {
-            await channel.delete('Exchange setup failed').catch(() => {});
+            database.deleteExchange(channel.id);
+
+            await channel.delete('Exchange setup failed')
+                .catch(() => {});
         }
 
         if (interaction.replied || interaction.deferred) {
             return interaction.followUp({
-                content: 'I could not finish creating the exchange. Please contact a moderator.',
+                content: 'I could not create your exchange. Please contact a moderator.',
                 ephemeral: true
             });
         }
 
         return interaction.reply({
-            content: 'I could not finish creating the exchange. Please contact a moderator.',
+            content: 'I could not create your exchange. Please contact a moderator.',
             ephemeral: true
         });
     }
 }
 
+// =============================================
+// CANCEL EXCHANGE
+// =============================================
+
 async function cancelExchange(interaction) {
     if (!interaction.guild || !interaction.channel) {
         return interaction.reply({
-            content: 'Use this command inside your exchange channel.',
+            content: 'Use this button inside your exchange channel.',
             ephemeral: true
         });
     }
@@ -207,7 +269,7 @@ async function cancelExchange(interaction) {
 
     if (!exchange) {
         return interaction.reply({
-            content: 'This channel is not a registered MUG 4 MUG exchange.',
+            content: 'This is not a registered MUG 4 MUG exchange.',
             ephemeral: true
         });
     }
@@ -219,9 +281,9 @@ async function cancelExchange(interaction) {
         });
     }
 
-    if (exchange.status === 'cancelled') {
+    if (exchange.status === 'cancelled' || exchange.published) {
         return interaction.reply({
-            content: 'This exchange has already been cancelled.',
+            content: 'This exchange cannot be cancelled.',
             ephemeral: true
         });
     }
@@ -231,19 +293,29 @@ async function cancelExchange(interaction) {
     for (const userId of [exchange.user1, exchange.user2]) {
         await interaction.channel.permissionOverwrites.edit(userId, {
             SendMessages: false
-        }).catch(console.error);
+        }).catch(error => {
+            console.error('[CANCEL PERMISSION ERROR]', error);
+        });
     }
 
     await interaction.channel.send({
-        content: `This exchange was cancelled by <@${interaction.user.id}>. Submissions and publication for this exchange must stop.`,
-        allowedMentions: { users: [interaction.user.id] }
+        content:
+            `This exchange was cancelled by <@${interaction.user.id}>.\n` +
+            'Submissions and publication for this exchange must stop.',
+        allowedMentions: {
+            users: [interaction.user.id]
+        }
     });
 
     return interaction.reply({
-        content: 'Your exchange has been cancelled. The channel history has been preserved.',
+        content: 'Exchange cancelled. The channel history has been preserved.',
         ephemeral: true
     });
 }
+
+// =============================================
+// EXPORTS
+// =============================================
 
 module.exports = {
     createRequest,
