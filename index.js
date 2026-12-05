@@ -1,4 +1,3 @@
-
 require('dotenv').config();
 
 const express = require('express');
@@ -35,6 +34,19 @@ if (!TOKEN) {
 }
 
 // =====================================================
+// DISCORD CLIENT
+// =====================================================
+
+const client = new Client({
+    intents: [
+        GatewayIntentBits.Guilds,
+        GatewayIntentBits.GuildMembers
+    ]
+});
+
+client.commands = new Collection();
+
+// =====================================================
 // EXPRESS HEALTH CHECK SERVER
 // =====================================================
 
@@ -49,8 +61,8 @@ app.get('/', (req, res) => {
 app.get('/health', (req, res) => {
     res.status(200).json({
         status: 'online',
-        bot: client?.isReady() ? 'connected' : 'starting',
-        commands: client?.commands?.size || 0,
+        bot: client.isReady() ? 'connected' : 'starting',
+        commands: client.commands.size,
         uptime: Math.floor(process.uptime())
     });
 });
@@ -60,28 +72,18 @@ const server = app.listen(PORT, '0.0.0.0', () => {
 });
 
 // =====================================================
-// DISCORD CLIENT
-// =====================================================
-
-const client = new Client({
-    intents: [
-        GatewayIntentBits.Guilds,
-        GatewayIntentBits.GuildMembers
-    ]
-});
-
-client.commands = new Collection();
-
-// =====================================================
 // LOAD COMMAND FILES
 // =====================================================
 
 function loadCommands() {
     const commandsPath = path.join(__dirname, 'commands');
 
-    if (!fs.existsSync(commandsPath) ||
-        !fs.statSync(commandsPath).isDirectory()) {
+    if (!fs.existsSync(commandsPath)) {
         throw new Error('The commands folder is missing.');
+    }
+
+    if (!fs.statSync(commandsPath).isDirectory()) {
+        throw new Error('The commands path is not a folder.');
     }
 
     const files = fs.readdirSync(commandsPath)
@@ -92,21 +94,34 @@ function loadCommands() {
     }
 
     for (const file of files) {
-        try {
-            const filePath = path.join(commandsPath, file);
+        const filePath = path.join(commandsPath, file);
 
+        try {
             delete require.cache[require.resolve(filePath)];
 
             const command = require(filePath);
 
-            if (!command.data || !command.execute) {
-                console.warn(`[COMMANDS] Skipped ${file}: missing data or execute.`);
+            if (!command.data || typeof command.execute !== 'function') {
+                console.warn(`[COMMANDS] Skipped ${file}: invalid command.`);
                 continue;
             }
 
-            client.commands.set(command.data.name, command);
+            const commandName = command.data.name;
 
-            console.log(`[COMMANDS] Loaded /${command.data.name}`);
+            if (!commandName) {
+                console.warn(`[COMMANDS] Skipped ${file}: missing command name.`);
+                continue;
+            }
+
+            if (client.commands.has(commandName)) {
+                console.warn(`[COMMANDS] Duplicate command: /${commandName}`);
+                continue;
+            }
+
+            client.commands.set(commandName, command);
+
+            console.log(`[COMMANDS] Loaded /${commandName}`);
+
         } catch (error) {
             console.error(`[COMMANDS] Failed to load ${file}:`, error);
         }
@@ -116,7 +131,7 @@ function loadCommands() {
 }
 
 // =====================================================
-// REGISTER SLASH COMMANDS WITH DISCORD
+// REGISTER SLASH COMMANDS
 // =====================================================
 
 async function registerCommands() {
@@ -127,11 +142,8 @@ async function registerCommands() {
         return;
     }
 
-    const commands = [];
-
-    for (const command of client.commands.values()) {
-        commands.push(command.data.toJSON());
-    }
+    const commands = Array.from(client.commands.values())
+        .map(command => command.data.toJSON());
 
     const rest = new REST({ version: '10' }).setToken(TOKEN);
 
@@ -144,8 +156,10 @@ async function registerCommands() {
         );
 
         console.log('[COMMANDS] Successfully registered with Discord.');
+
     } catch (error) {
         console.error('[COMMANDS] Registration failed:', error);
+        throw error;
     }
 }
 
@@ -167,10 +181,12 @@ client.on(Events.InteractionCreate, async interaction => {
         };
 
         try {
-            if (interaction.deferred || interaction.replied) {
-                await interaction.followUp(response);
-            } else {
-                await interaction.reply(response);
+            if (interaction.isRepliable()) {
+                if (interaction.deferred || interaction.replied) {
+                    await interaction.followUp(response);
+                } else {
+                    await interaction.reply(response);
+                }
             }
         } catch (replyError) {
             console.error('[REPLY ERROR]', replyError);
@@ -192,7 +208,7 @@ client.once(Events.ClientReady, readyClient => {
 });
 
 // =====================================================
-// KEEP ALIVE / HEALTH PING
+// KEEP ALIVE / HEALTH CHECK
 // =====================================================
 
 function startKeepAlive() {
@@ -203,17 +219,20 @@ function startKeepAlive() {
         return;
     }
 
-    setInterval(async () => {
+    const timer = setInterval(async () => {
         try {
             const response = await fetch(`${url}/health`, {
                 signal: AbortSignal.timeout(5000)
             });
 
             console.log(`[KEEP ALIVE] Health check: ${response.status}`);
+
         } catch (error) {
-            console.log('[KEEP ALIVE]', error.message);
+            console.error('[KEEP ALIVE]', error.message);
         }
     }, KEEP_ALIVE_INTERVAL);
+
+    timer.unref();
 
     console.log('[KEEP ALIVE] Health checks enabled.');
 }
@@ -230,6 +249,11 @@ process.on('unhandledRejection', error => {
     console.error('[UNHANDLED REJECTION]', error);
 });
 
+process.on('uncaughtException', error => {
+    console.error('[UNCAUGHT EXCEPTION]', error);
+    process.exit(1);
+});
+
 // =====================================================
 // GRACEFUL SHUTDOWN
 // =====================================================
@@ -238,6 +262,7 @@ let shuttingDown = false;
 
 async function shutdown(signal) {
     if (shuttingDown) return;
+
     shuttingDown = true;
 
     console.log(`[SYSTEM] Received ${signal}. Shutting down...`);
@@ -249,7 +274,10 @@ async function shutdown(signal) {
         process.exit(0);
     });
 
-    setTimeout(() => process.exit(1), 10000).unref();
+    setTimeout(() => {
+        console.error('[SYSTEM] Forced shutdown.');
+        process.exit(1);
+    }, 10000).unref();
 }
 
 process.on('SIGTERM', () => shutdown('SIGTERM'));
@@ -271,7 +299,10 @@ async function startBot() {
 
     } catch (error) {
         console.error('[STARTUP ERROR]', error);
-        process.exit(1);
+
+        server.close(() => {
+            process.exit(1);
+        });
     }
 }
 
