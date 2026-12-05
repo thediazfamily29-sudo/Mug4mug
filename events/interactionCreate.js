@@ -1,7 +1,11 @@
+
 const { isModerator } = require('../handlers/moderation');
 const exchange = require('../handlers/exchange');
 
-// Commands restricted to moderators
+// =============================================
+// MODERATOR-ONLY COMMANDS
+// =============================================
+
 const MODERATOR_COMMANDS = [
     'panel',
     'admin',
@@ -9,12 +13,16 @@ const MODERATOR_COMMANDS = [
     'closeticket'
 ];
 
+// =============================================
+// INTERACTION HANDLER
+// =============================================
+
 module.exports = async function interactionCreate(interaction) {
     try {
 
-        // ================================================
+        // =====================================
         // SLASH COMMANDS
-        // ================================================
+        // =====================================
 
         if (interaction.isChatInputCommand()) {
             const command = interaction.client.commands.get(
@@ -28,11 +36,9 @@ module.exports = async function interactionCreate(interaction) {
                 });
             }
 
-            // Check moderator permissions
+            // Moderator permission check
             if (MODERATOR_COMMANDS.includes(interaction.commandName)) {
-                const allowed = isModerator(interaction.member);
-
-                if (!allowed) {
+                if (!isModerator(interaction.member)) {
                     return interaction.reply({
                         content: 'You do not have permission to use this command.',
                         ephemeral: true
@@ -43,9 +49,9 @@ module.exports = async function interactionCreate(interaction) {
             return await command.execute(interaction);
         }
 
-        // ================================================
-        // MEMBER SELECTION
-        // ================================================
+        // =====================================
+        // MEMBER SELECTION MENU
+        // =====================================
 
         if (
             interaction.isUserSelectMenu() &&
@@ -61,52 +67,45 @@ module.exports = async function interactionCreate(interaction) {
             );
         }
 
-        // ================================================
+        // =====================================
         // BUTTON INTERACTIONS
-        // ================================================
+        // =====================================
 
         if (interaction.isButton()) {
 
-            const [action, guildId, inviterId] =
-                interaction.customId.split(':');
+            // CANCEL EXCHANGE
+            if (interaction.customId === 'mug_cancel') {
+                return await exchange.cancelExchange(interaction);
+            }
+
+            // INVITATION BUTTONS
+            const [
+                action,
+                guildId,
+                inviterId,
+                targetId
+            ] = interaction.customId.split(':');
 
             // ACCEPT INVITATION
             if (action === 'mug_accept') {
-                if (interaction.user.id === inviterId) {
-                    return interaction.reply({
-                        content: 'You cannot accept your own invitation.',
-                        ephemeral: true
-                    });
-                }
-
                 return await exchange.handleDecision(
                     interaction,
                     'accept',
                     guildId,
-                    inviterId
+                    inviterId,
+                    targetId
                 );
             }
 
             // DECLINE INVITATION
             if (action === 'mug_decline') {
-                if (interaction.user.id === inviterId) {
-                    return interaction.reply({
-                        content: 'You cannot decline your own invitation.',
-                        ephemeral: true
-                    });
-                }
-
                 return await exchange.handleDecision(
                     interaction,
                     'decline',
                     guildId,
-                    inviterId
+                    inviterId,
+                    targetId
                 );
-            }
-
-            // CANCEL EXCHANGE
-            if (interaction.customId === 'mug_cancel') {
-                return await exchange.cancelExchange(interaction);
             }
         }
 
@@ -119,10 +118,12 @@ module.exports = async function interactionCreate(interaction) {
         };
 
         try {
-            if (interaction.replied || interaction.deferred) {
-                await interaction.followUp(response);
-            } else if (interaction.isRepliable()) {
-                await interaction.reply(response);
+            if (interaction.isRepliable()) {
+                if (interaction.replied || interaction.deferred) {
+                    await interaction.followUp(response);
+                } else {
+                    await interaction.reply(response);
+                }
             }
         } catch (replyError) {
             console.error('[INTERACTION REPLY ERROR]', replyError);
