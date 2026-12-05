@@ -1,8 +1,7 @@
-
 const { isModerator } = require('../handlers/moderation');
 const exchange = require('../handlers/exchange');
 
-// Commands that only moderators can use
+// Commands restricted to moderators
 const MODERATOR_COMMANDS = [
     'panel',
     'admin',
@@ -13,9 +12,9 @@ const MODERATOR_COMMANDS = [
 module.exports = async function interactionCreate(interaction) {
     try {
 
-        // =================================================
+        // ================================================
         // SLASH COMMANDS
-        // =================================================
+        // ================================================
 
         if (interaction.isChatInputCommand()) {
             const command = interaction.client.commands.get(
@@ -29,9 +28,9 @@ module.exports = async function interactionCreate(interaction) {
                 });
             }
 
-            // MODERATOR PERMISSIONS
+            // Check moderator permissions
             if (MODERATOR_COMMANDS.includes(interaction.commandName)) {
-                const allowed = await isModerator(interaction.member);
+                const allowed = isModerator(interaction.member);
 
                 if (!allowed) {
                     return interaction.reply({
@@ -41,32 +40,35 @@ module.exports = async function interactionCreate(interaction) {
                 }
             }
 
-            // EXECUTE COMMAND
             return await command.execute(interaction);
         }
 
-        // =================================================
+        // ================================================
         // MEMBER SELECTION
-        // =================================================
+        // ================================================
 
         if (
             interaction.isUserSelectMenu() &&
             interaction.customId === 'mug_select_member'
         ) {
-            const target = await interaction.client.users.fetch(
-                interaction.values[0]
-            );
+            const targetId = interaction.values[0];
 
-            return await exchange.createRequest(interaction, target);
+            const target = await interaction.client.users.fetch(targetId);
+
+            return await exchange.createRequest(
+                interaction,
+                target
+            );
         }
 
-        // =================================================
+        // ================================================
         // BUTTON INTERACTIONS
-        // =================================================
+        // ================================================
 
         if (interaction.isButton()) {
 
-            const [action, inviterId] = interaction.customId.split(':');
+            const [action, guildId, inviterId] =
+                interaction.customId.split(':');
 
             // ACCEPT INVITATION
             if (action === 'mug_accept') {
@@ -80,6 +82,7 @@ module.exports = async function interactionCreate(interaction) {
                 return await exchange.handleDecision(
                     interaction,
                     'accept',
+                    guildId,
                     inviterId
                 );
             }
@@ -96,6 +99,7 @@ module.exports = async function interactionCreate(interaction) {
                 return await exchange.handleDecision(
                     interaction,
                     'decline',
+                    guildId,
                     inviterId
                 );
             }
@@ -110,14 +114,14 @@ module.exports = async function interactionCreate(interaction) {
         console.error('[INTERACTION ERROR]', error);
 
         const response = {
-            content: 'Something went wrong. Please contact a moderator.',
+            content: 'Something went wrong. Please try again or contact a moderator.',
             ephemeral: true
         };
 
         try {
             if (interaction.replied || interaction.deferred) {
                 await interaction.followUp(response);
-            } else {
+            } else if (interaction.isRepliable()) {
                 await interaction.reply(response);
             }
         } catch (replyError) {
