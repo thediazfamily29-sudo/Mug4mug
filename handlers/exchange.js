@@ -1,3 +1,4 @@
+
 const {
     ChannelType,
     PermissionFlagsBits,
@@ -5,6 +6,9 @@ const {
     ButtonBuilder,
     ButtonStyle
 } = require('discord.js');
+
+const database = require('../database/database');
+const { randomUUID } = require('crypto');
 
 async function createRequest(interaction, target) {
     if (!interaction.guild) {
@@ -23,11 +27,12 @@ async function createRequest(interaction, target) {
 
     const row = new ActionRowBuilder().addComponents(
         new ButtonBuilder()
-            .setCustomId(`mug_accept:${interaction.user.id}`)
+            .setCustomId(`mug_accept:${interaction.guild.id}:${interaction.user.id}`)
             .setLabel('Accept')
             .setStyle(ButtonStyle.Success),
+
         new ButtonBuilder()
-            .setCustomId(`mug_decline:${interaction.user.id}`)
+            .setCustomId(`mug_decline:${interaction.guild.id}:${interaction.user.id}`)
             .setLabel('Decline')
             .setStyle(ButtonStyle.Danger)
     );
@@ -50,7 +55,14 @@ async function createRequest(interaction, target) {
     }
 }
 
-async function handleDecision(interaction, decision, inviterId) {
+async function handleDecision(interaction, decision, guildId, inviterId) {
+    if (interaction.user.id === inviterId) {
+        return interaction.reply({
+            content: 'You cannot accept or decline your own invitation.',
+            ephemeral: true
+        });
+    }
+
     if (decision === 'decline') {
         return interaction.update({
             content: 'Invitation declined.',
@@ -58,61 +70,178 @@ async function handleDecision(interaction, decision, inviterId) {
         });
     }
 
-    const guild = interaction.client.guilds.cache.find(g =>
-        g.members.cache.has(inviterId) &&
-        g.members.cache.has(interaction.user.id)
-    );
+    const guild = await interaction.client.guilds
+        .fetch(guildId)
+        .catch(() => null);
 
     if (!guild) {
         return interaction.reply({
-            content: 'I could not find the shared server.',
+            content: 'I could not find the original server.',
             ephemeral: true
         });
     }
 
-    const inviter = await guild.members.fetch(inviterId);
-    const participant = await guild.members.fetch(interaction.user.id);
+    const inviter = await guild.members.fetch(inviterId).catch(() => null);
+    const participant = await guild.members.fetch(interaction.user.id).catch(() => null);
 
-    const channel = await guild.channels.create({
-        name: `mug-${interaction.user.username}`.toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 90),
-        type: ChannelType.GuildText,
-        permissionOverwrites: [
+    if (!inviter || !participant) {
+        return interaction.reply({
+            content: 'Both participants must still be members of the server.',
+            ephemeral: true
+        });
+    }
+
+    let channel;
+
+    try {
+        const permissionOverwrites = [
             {
                 id: guild.roles.everyone.id,
                 deny: [PermissionFlagsBits.ViewChannel]
             },
             {
                 id: inviter.id,
-                allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages]
+                allow: [
+                    PermissionFlagsBits.ViewChannel,
+                    PermissionFlagsBits.SendMessages,
+                    PermissionFlagsBits.ReadMessageHistory
+                ]
             },
             {
                 id: participant.id,
-                allow: [PermissionFlagsBits.ViewChannel, PermissionFlagsBits.SendMessages]
+                allow: [
+                    PermissionFlagsBits.ViewChannel,
+                    PermissionFlagsBits.SendMessages,
+                    PermissionFlagsBits.ReadMessageHistory
+                ]
             },
             {
                 id: interaction.client.user.id,
                 allow: [
                     PermissionFlagsBits.ViewChannel,
                     PermissionFlagsBits.SendMessages,
+                    PermissionFlagsBits.ReadMessageHistory,
                     PermissionFlagsBits.ManageChannels
                 ]
             }
-        ]
-    });
+        ];
 
-    await channel.send(
-        `Welcome to your private MUG 4 MUG exchange, ${inviter} and ${participant}!\n\nBoth participants must agree before anything is shared publicly. Photo submission and publishing are not enabled yet.`
-    );
+        // Allow the moderator role to access the exchange.
+        if (process.env.MOD_ROLE_ID) {
+            permissionOverwrites.push({
+                id: process.env.MOD_ROLE_ID,
+                allow: [
+                    PermissionFlagsBits.ViewChannel,
+                    PermissionFlagsBits.SendMessages,
+                    PermissionFlagsBits.ReadMessageHistory
+                ]
+            });
+        }
 
-    return interaction.update({
-        content: `You accepted! Your private exchange channel is ${channel}.`,
-        components: []
-    });
+        channel = await guild.channels.create({
+            name: `mug-${participant.user.username}`
+                .toLowerCase()
+                .replace(/[^a-z0-9-]/g, '')
+                .slice(0, 85),
+            type: ChannelType.GuildText,
+            permissionOverwrites
+        });
+
+        // Save the exchange using its channel ID.
+        database.createExchange(
+            channel.id,
+            inviter.id,
+            participant.id
+        );
+
+        await channel.send({
+            content: [
+                `Welcome to your private MUG 4 MUG exchange, ${inviter} and ${participant}!`,
+                '',
+                '**Your exchange has been created.**',
+                'Both participants must submit their own appropriate, non-identifying avatar or artwork.',
+                '',
+                'Submissions must remain private during review.',
+                'Both participants must explicitly consent before publication.',
+                'A moderator must approve both submissions before a poll can be posted.',
+                '',
+                'You can cancel your participation at any time.'
+            ].join('\n'),
+            allowedMentions: { users: [inviter.id, participant.id] }
+        });
+
+        return interaction.update({
+            content: `You accepted! Your private exchange channel is ${channel}.`,
+            components: []
+        });
+
+    } catch (error) {
+        console.error('Exchange creation error:', error);
+
+        if (channel) {
+            await channel.delete('Exchange setup failed').catch(() => {});
+        }
+
+        if (interaction.replied || interaction.deferred) {
+            return interaction.followUp({
+                content: 'I could not finish creating the exchange. Please contact a moderator.',
+                ephemeral: true
+            });
+        }
+
+        return interaction.reply({
+            content: 'I could not finish creating the exchange. Please contact a moderator.',
+            ephemeral: true
+        });
+    }
 }
 
 async function cancelExchange(interaction) {
+    if (!interaction.guild || !interaction.channel) {
+        return interaction.reply({
+            content: 'Use this command inside your exchange channel.',
+            ephemeral: true
+        });
+    }
+
+    const exchange = database.getExchange(interaction.channel.id);
+
+    if (!exchange) {
+        return interaction.reply({
+            content: 'This channel is not a registered MUG 4 MUG exchange.',
+            ephemeral: true
+        });
+    }
+
+    if (![exchange.user1, exchange.user2].includes(interaction.user.id)) {
+        return interaction.reply({
+            content: 'Only an exchange participant can cancel this exchange.',
+            ephemeral: true
+        });
+    }
+
+    if (exchange.status === 'cancelled') {
+        return interaction.reply({
+            content: 'This exchange has already been cancelled.',
+            ephemeral: true
+        });
+    }
+
+    database.updateExchange(interaction.channel.id, 'cancelled');
+
+    for (const userId of [exchange.user1, exchange.user2]) {
+        await interaction.channel.permissionOverwrites.edit(userId, {
+            SendMessages: false
+        }).catch(console.error);
+    }
+
+    await interaction.channel.send({
+        content: `This exchange was cancelled by <@${interaction.user.id}>. Submissions and publication for this exchange must stop.`,
+        allowedMentions: { users: [interaction.user.id] }
+    });
+
     return interaction.reply({
-        content: 'Please contact a moderator to close this exchange.',
+        content: 'Your exchange has been cancelled. The channel history has been preserved.',
         ephemeral: true
     });
 }
