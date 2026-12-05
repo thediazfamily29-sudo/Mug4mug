@@ -1,8 +1,8 @@
+
 const Database = require('better-sqlite3');
 const fs = require('fs');
 const path = require('path');
 
-// Render persistent disk path or local database folder
 const dbPath = process.env.DB_PATH ||
     path.join(__dirname, '..', 'data', 'mug4mug.sqlite');
 
@@ -10,11 +10,14 @@ fs.mkdirSync(path.dirname(dbPath), { recursive: true });
 
 const db = new Database(dbPath);
 
-// Enable safer database settings
 db.pragma('journal_mode = WAL');
 db.pragma('foreign_keys = ON');
+db.pragma('busy_timeout = 5000');
 
-// Create permanent tables
+// =========================================
+// DATABASE TABLES
+// =========================================
+
 db.exec(`
     CREATE TABLE IF NOT EXISTS exchanges (
         id TEXT PRIMARY KEY,
@@ -22,6 +25,7 @@ db.exec(`
         user2 TEXT NOT NULL,
         status TEXT NOT NULL DEFAULT 'pending',
         approved INTEGER NOT NULL DEFAULT 0,
+        published INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
 
@@ -31,11 +35,53 @@ db.exec(`
         reason TEXT NOT NULL,
         created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
+
+    CREATE TABLE IF NOT EXISTS submissions (
+        id TEXT PRIMARY KEY,
+        exchange_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        attachment_url TEXT NOT NULL,
+        consent_to_publish INTEGER NOT NULL DEFAULT 0,
+        moderator_approved INTEGER NOT NULL DEFAULT 0,
+        submitted_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+
+        FOREIGN KEY (exchange_id)
+            REFERENCES exchanges(id)
+            ON DELETE CASCADE,
+
+        UNIQUE(exchange_id, user_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS tickets (
+        id TEXT PRIMARY KEY,
+        guild_id TEXT NOT NULL,
+        channel_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'open',
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        closed_at TEXT
+    );
 `);
+
+// Safely upgrade databases created by older versions.
+const exchangeColumns = db.prepare(
+    'PRAGMA table_info(exchanges)'
+).all().map(column => column.name);
+
+if (!exchangeColumns.includes('published')) {
+    db.exec(`
+        ALTER TABLE exchanges
+        ADD COLUMN published INTEGER NOT NULL DEFAULT 0
+    `);
+}
+
+// =========================================
+// PREPARED STATEMENTS
+// =========================================
 
 const createExchangeStatement = db.prepare(`
     INSERT INTO exchanges (id, user1, user2, status, approved)
-    VALUES (?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, 'pending', 0)
 `);
 
 const createReportStatement = db.prepare(`
@@ -43,9 +89,23 @@ const createReportStatement = db.prepare(`
     VALUES (?, ?, ?)
 `);
 
+const createSubmissionStatement = db.prepare(`
+    INSERT INTO submissions (
+        id, exchange_id, user_id, attachment_url
+    )
+    VALUES (?, ?, ?, ?)
+`);
+
+// =========================================
+// DATABASE API
+// =========================================
+
 const DatabaseAPI = {
+
+    // EXCHANGES
+
     createExchange(id, user1, user2) {
-        createExchangeStatement.run(id, user1, user2, 'pending', 0);
+        createExchangeStatement.run(id, user1, user2);
         return this.getExchange(id);
     },
 
@@ -71,6 +131,16 @@ const DatabaseAPI = {
         return this.getExchange(id);
     },
 
+    markPublished(id) {
+        db.prepare(`
+            UPDATE exchanges
+            SET published = 1, status = 'published'
+            WHERE id = ?
+        `).run(id);
+
+        return this.getExchange(id);
+    },
+
     deleteExchange(id) {
         return db.prepare(
             'DELETE FROM exchanges WHERE id = ?'
@@ -82,6 +152,70 @@ const DatabaseAPI = {
             'SELECT * FROM exchanges ORDER BY created_at DESC'
         ).all();
     },
+
+    // SUBMISSIONS
+
+    createSubmission(id, exchangeId, userId, attachmentUrl) {
+        const exchange = this.getExchange(exchangeId);
+
+        if (!exchange) {
+            throw new Error('Exchange not found.');
+        }
+
+        if (![exchange.user1, exchange.user2].includes(userId)) {
+            throw new Error('User is not part of this exchange.');
+        }
+
+        createSubmissionStatement.run(
+            id,
+            exchangeId,
+            userId,
+            attachmentUrl
+        );
+
+        return this.getSubmission(exchangeId, userId);
+    },
+
+    getSubmission(exchangeId, userId) {
+        return db.prepare(`
+            SELECT * FROM submissions
+            WHERE exchange_id = ? AND user_id = ?
+        `).get(exchangeId, userId) || null;
+    },
+
+    getExchangeSubmissions(exchangeId) {
+        return db.prepare(`
+            SELECT * FROM submissions
+            WHERE exchange_id = ?
+            ORDER BY submitted_at ASC
+        `).all(exchangeId);
+    },
+
+    givePublicationConsent(exchangeId, userId) {
+        return db.prepare(`
+            UPDATE submissions
+            SET consent_to_publish = 1
+            WHERE exchange_id = ? AND user_id = ?
+        `).run(exchangeId, userId).changes > 0;
+    },
+
+    removePublicationConsent(exchangeId, userId) {
+        return db.prepare(`
+            UPDATE submissions
+            SET consent_to_publish = 0
+            WHERE exchange_id = ? AND user_id = ?
+        `).run(exchangeId, userId).changes > 0;
+    },
+
+    approveSubmission(exchangeId, userId) {
+        return db.prepare(`
+            UPDATE submissions
+            SET moderator_approved = 1
+            WHERE exchange_id = ? AND user_id = ?
+        `).run(exchangeId, userId).changes > 0;
+    },
+
+    // REPORTS
 
     createReport(id, reporter, reason) {
         createReportStatement.run(id, reporter, reason);
@@ -100,8 +234,35 @@ const DatabaseAPI = {
         ).all();
     },
 
+    // TICKETS
+
+    createTicket(id, guildId, channelId, userId) {
+        db.prepare(`
+            INSERT INTO tickets (id, guild_id, channel_id, user_id)
+            VALUES (?, ?, ?, ?)
+        `).run(id, guildId, channelId, userId);
+
+        return this.getTicket(id);
+    },
+
+    getTicket(id) {
+        return db.prepare(
+            'SELECT * FROM tickets WHERE id = ?'
+        ).get(id) || null;
+    },
+
+    closeTicket(id) {
+        return db.prepare(`
+            UPDATE tickets
+            SET status = 'closed', closed_at = CURRENT_TIMESTAMP
+            WHERE id = ? AND status = 'open'
+        `).run(id).changes > 0;
+    },
+
+    // DATABASE
+
     close() {
-        db.close();
+        if (db.open) db.close();
     }
 };
 
