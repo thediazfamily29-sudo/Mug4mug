@@ -1,4 +1,3 @@
-
 const { isModerator } = require('../handlers/moderation');
 const exchange = require('../handlers/exchange');
 
@@ -10,6 +9,7 @@ const MODERATOR_COMMANDS = [
     'panel',
     'admin',
     'post',
+    'approve',
     'closeticket'
 ];
 
@@ -36,7 +36,6 @@ module.exports = async function interactionCreate(interaction) {
                 });
             }
 
-            // Moderator permission check
             if (MODERATOR_COMMANDS.includes(interaction.commandName)) {
                 if (!isModerator(interaction.member)) {
                     return interaction.reply({
@@ -73,12 +72,10 @@ module.exports = async function interactionCreate(interaction) {
 
         if (interaction.isButton()) {
 
-            // CANCEL EXCHANGE
             if (interaction.customId === 'mug_cancel') {
                 return await exchange.cancelExchange(interaction);
             }
 
-            // INVITATION BUTTONS
             const [
                 action,
                 guildId,
@@ -86,7 +83,6 @@ module.exports = async function interactionCreate(interaction) {
                 targetId
             ] = interaction.customId.split(':');
 
-            // ACCEPT INVITATION
             if (action === 'mug_accept') {
                 return await exchange.handleDecision(
                     interaction,
@@ -97,7 +93,6 @@ module.exports = async function interactionCreate(interaction) {
                 );
             }
 
-            // DECLINE INVITATION
             if (action === 'mug_decline') {
                 return await exchange.handleDecision(
                     interaction,
