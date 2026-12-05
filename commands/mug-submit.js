@@ -3,28 +3,21 @@ const { SlashCommandBuilder } = require('discord.js');
 module.exports = {
     data: new SlashCommandBuilder()
         .setName('mug-submit')
-        .setDescription('Submit your own photo for a future approved exchange')
-        .addAttachmentOption(option =>
-            option.setName('photo')
-                .setDescription('A photo of yourself that you choose to submit')
-                .setRequired(true)
-        ),
+        .setDescription('Information about MUG 4 MUG submissions.'),
 
     async execute(interaction) {
-        const photo = interaction.options.getAttachment('photo', true);
-
-        if (!photo.contentType || !photo.contentType.startsWith('image/')) {
-            return interaction.reply({
-                content: 'Please attach an image file.',
-                ephemeral: true
-            });
-        }
-
-        // This starter intentionally does not store or forward photos.
-        // Add the consent, private exchange, and moderator approval workflow
-        // before enabling photo collection or publication.
-        await interaction.reply({
-            content: 'Your image was received by Discord for this interaction, but this starter bot does not store or forward it. The private exchange and moderator-consent workflow must be implemented before photo submissions are enabled.',
+        return interaction.reply({
+            content: [
+                '📸 **MUG 4 MUG SUBMISSIONS**',
+                '',
+                'The submission system is being updated.',
+                '',
+                'When submissions open, you will be able to privately submit your own non-identifying avatar or artwork.',
+                '',
+                'No face photos, personal videos, or identifying images are accepted.',
+                '',
+                'Both participants must consent before anything is published.'
+            ].join('\n'),
             ephemeral: true
         });
     }
