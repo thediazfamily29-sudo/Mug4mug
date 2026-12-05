@@ -1,3 +1,4 @@
+
 const {
     SlashCommandBuilder,
     EmbedBuilder,
@@ -13,26 +14,33 @@ module.exports = {
         .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
 
     async execute(interaction) {
+
+        if (!interaction.guild || !interaction.channel) {
+            return interaction.reply({
+                content: 'This command must be used inside a server.',
+                ephemeral: true
+            });
+        }
+
         const embed = new EmbedBuilder()
             .setColor('#B6FF00')
             .setTitle('📸 MUG 4 MUG')
-            .setDescription(
-                [
-                    'Welcome to **MUG 4 MUG**!',
-                    '',
-                    'Ready to exchange pictures with another member?',
-                    '',
-                    '**HOW IT WORKS**',
-                    '01 — Select a member below.',
-                    '02 — Wait for them to accept.',
-                    '03 — Both members submit their own photos.',
-                    '04 — A moderator reviews the exchange.',
-                    '05 — Photos are only shared publicly after approval and consent.',
-                    '',
-                    '━━━━━━━━━━━━━━━━━━━━',
-                    '*Only select someone who agrees to participate.*'
-                ].join('\n')
-            )
+            .setDescription([
+                'Welcome to **MUG 4 MUG**!',
+                '',
+                'Ready to participate in an artwork exchange?',
+                '',
+                '**HOW IT WORKS**',
+                '01 — Select a member below.',
+                '02 — Wait for them to accept.',
+                '03 — Both members privately submit their own non-identifying avatar or artwork.',
+                '04 — A moderator reviews both submissions.',
+                '05 — Both participants must consent before publication.',
+                '06 — A moderator publishes the approved poll.',
+                '',
+                '━━━━━━━━━━━━━━━━━━━━',
+                '*Participation is voluntary. Never submit someone else’s image.*'
+            ].join('\n'))
             .setFooter({
                 text: 'MUG 4 MUG • Your choice. Your consent.'
             });
