@@ -13,23 +13,41 @@ const {
     Routes
 } = require('discord.js');
 
+const {
+    joinVoiceChannel,
+    VoiceConnectionStatus,
+    entersState
+} = require('@discordjs/voice');
+
 // =====================================================
 // CONFIGURATION
 // =====================================================
 
 const PORT = process.env.PORT || 10000;
+
 const TOKEN = process.env.DISCORD_TOKEN;
 const CLIENT_ID = process.env.CLIENT_ID;
 const GUILD_ID = process.env.GUILD_ID;
+const VOICE_CHANNEL_ID = process.env.VOICE_CHANNEL_ID;
 
-const KEEP_ALIVE_INTERVAL = 5 * 60 * 1000;
+const RECONNECT_DELAY = 5000;
 
 // =====================================================
-// CHECK REQUIRED ENVIRONMENT VARIABLES
+// ENVIRONMENT CHECKS
 // =====================================================
 
 if (!TOKEN) {
-    console.error('[ERROR] DISCORD_TOKEN is missing from Render.');
+    console.error('[ERROR] DISCORD_TOKEN is missing.');
+    process.exit(1);
+}
+
+if (!GUILD_ID) {
+    console.error('[ERROR] GUILD_ID is missing.');
+    process.exit(1);
+}
+
+if (!VOICE_CHANNEL_ID) {
+    console.error('[ERROR] VOICE_CHANNEL_ID is missing.');
     process.exit(1);
 }
 
@@ -40,14 +58,15 @@ if (!TOKEN) {
 const client = new Client({
     intents: [
         GatewayIntentBits.Guilds,
-        GatewayIntentBits.GuildMembers
+        GatewayIntentBits.GuildMembers,
+        GatewayIntentBits.GuildVoiceStates
     ]
 });
 
 client.commands = new Collection();
 
 // =====================================================
-// EXPRESS HEALTH CHECK SERVER
+// EXPRESS HEALTH SERVER
 // =====================================================
 
 const app = express();
@@ -62,36 +81,30 @@ app.get('/health', (req, res) => {
     res.status(200).json({
         status: 'online',
         bot: client.isReady() ? 'connected' : 'starting',
+        voice: voiceConnection?.state.status || 'disconnected',
         commands: client.commands.size,
         uptime: Math.floor(process.uptime())
     });
 });
 
 const server = app.listen(PORT, '0.0.0.0', () => {
-    console.log(`[WEB] Health server listening on ${PORT}`);
+    console.log(`[WEB] Health server listening on port ${PORT}`);
 });
 
 // =====================================================
-// LOAD COMMAND FILES
+// LOAD COMMANDS
 // =====================================================
 
 function loadCommands() {
     const commandsPath = path.join(__dirname, 'commands');
 
     if (!fs.existsSync(commandsPath)) {
-        throw new Error('The commands folder is missing.');
-    }
-
-    if (!fs.statSync(commandsPath).isDirectory()) {
-        throw new Error('The commands path is not a folder.');
+        console.warn('[COMMANDS] Commands folder not found.');
+        return;
     }
 
     const files = fs.readdirSync(commandsPath)
         .filter(file => file.endsWith('.js'));
-
-    if (files.length === 0) {
-        console.warn('[COMMANDS] No command files found.');
-    }
 
     for (const file of files) {
         const filePath = path.join(commandsPath, file);
@@ -102,32 +115,27 @@ function loadCommands() {
             const command = require(filePath);
 
             if (!command.data || typeof command.execute !== 'function') {
-                console.warn(`[COMMANDS] Skipped ${file}: invalid command.`);
+                console.warn(`[COMMANDS] Skipped ${file}.`);
                 continue;
             }
 
-            const commandName = command.data.name;
+            const name = command.data.name;
 
-            if (!commandName) {
-                console.warn(`[COMMANDS] Skipped ${file}: missing command name.`);
+            if (client.commands.has(name)) {
+                console.warn(`[COMMANDS] Duplicate command: ${name}`);
                 continue;
             }
 
-            if (client.commands.has(commandName)) {
-                console.warn(`[COMMANDS] Duplicate command: /${commandName}`);
-                continue;
-            }
+            client.commands.set(name, command);
 
-            client.commands.set(commandName, command);
-
-            console.log(`[COMMANDS] Loaded /${commandName}`);
+            console.log(`[COMMANDS] Loaded /${name}`);
 
         } catch (error) {
-            console.error(`[COMMANDS] Failed to load ${file}:`, error);
+            console.error(`[COMMANDS] Failed loading ${file}:`, error);
         }
     }
 
-    console.log(`[COMMANDS] Total loaded: ${client.commands.size}`);
+    console.log(`[COMMANDS] Total: ${client.commands.size}`);
 }
 
 // =====================================================
@@ -135,10 +143,8 @@ function loadCommands() {
 // =====================================================
 
 async function registerCommands() {
-    if (!CLIENT_ID || !GUILD_ID) {
-        console.warn(
-            '[COMMANDS] CLIENT_ID or GUILD_ID missing. Registration skipped.'
-        );
+    if (!CLIENT_ID) {
+        console.warn('[COMMANDS] CLIENT_ID missing. Registration skipped.');
         return;
     }
 
@@ -147,20 +153,14 @@ async function registerCommands() {
 
     const rest = new REST({ version: '10' }).setToken(TOKEN);
 
-    try {
-        console.log(`[COMMANDS] Registering ${commands.length} commands...`);
+    console.log(`[COMMANDS] Registering ${commands.length} commands...`);
 
-        await rest.put(
-            Routes.applicationGuildCommands(CLIENT_ID, GUILD_ID),
-            { body: commands }
-        );
+    await rest.put(
+        Routes.applicationGuildCommands(CLIENT_ID, GUILD_ID),
+        { body: commands }
+    );
 
-        console.log('[COMMANDS] Successfully registered with Discord.');
-
-    } catch (error) {
-        console.error('[COMMANDS] Registration failed:', error);
-        throw error;
-    }
+    console.log('[COMMANDS] Successfully registered.');
 }
 
 // =====================================================
@@ -195,47 +195,132 @@ client.on(Events.InteractionCreate, async interaction => {
 });
 
 // =====================================================
+// VOICE CONNECTION MANAGER
+// =====================================================
+
+let voiceConnection = null;
+let reconnectTimer = null;
+let joiningVoice = false;
+let shuttingDown = false;
+
+function scheduleVoiceReconnect() {
+    if (shuttingDown || reconnectTimer || joiningVoice) return;
+
+    console.log('[VOICE] Scheduling reconnection...');
+
+    reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        connectToVoice();
+    }, RECONNECT_DELAY);
+}
+
+async function connectToVoice() {
+    if (shuttingDown || joiningVoice || !client.isReady()) return;
+
+    joiningVoice = true;
+
+    try {
+        const guild = await client.guilds.fetch(GUILD_ID);
+
+        const channel = await guild.channels.fetch(VOICE_CHANNEL_ID);
+
+        if (
+            !channel ||
+            channel.isDMBased() ||
+            !channel.isVoiceBased()
+        ) {
+            throw new Error('Voice channel is invalid.');
+        }
+
+        if (voiceConnection) {
+            voiceConnection.destroy();
+            voiceConnection = null;
+        }
+
+        console.log(`[VOICE] Joining ${channel.name}...`);
+
+        const connection = joinVoiceChannel({
+            channelId: channel.id,
+            guildId: guild.id,
+            adapterCreator: guild.voiceAdapterCreator,
+            selfDeaf: true,
+            selfMute: true
+        });
+
+        voiceConnection = connection;
+
+        connection.on(VoiceConnectionStatus.Ready, () => {
+            console.log(`[VOICE] Connected to ${channel.name}!`);
+        });
+
+        connection.on(VoiceConnectionStatus.Disconnected, async () => {
+            console.warn('[VOICE] Connection disconnected.');
+
+            try {
+                await Promise.race([
+                    entersState(
+                        connection,
+                        VoiceConnectionStatus.Signalling,
+                        10000
+                    ),
+                    entersState(
+                        connection,
+                        VoiceConnectionStatus.Connecting,
+                        10000
+                    ),
+                    entersState(
+                        connection,
+                        VoiceConnectionStatus.Ready,
+                        10000
+                    )
+                ]);
+
+                console.log('[VOICE] Connection recovered.');
+
+            } catch {
+                if (voiceConnection === connection) {
+                    connection.destroy();
+                    voiceConnection = null;
+                    scheduleVoiceReconnect();
+                }
+            }
+        });
+
+        connection.on(VoiceConnectionStatus.Destroyed, () => {
+            if (voiceConnection === connection) {
+                voiceConnection = null;
+            }
+
+            scheduleVoiceReconnect();
+        });
+
+        connection.on('error', error => {
+            console.error('[VOICE ERROR]', error);
+        });
+
+    } catch (error) {
+        console.error('[VOICE ERROR]', error.message);
+        scheduleVoiceReconnect();
+
+    } finally {
+        joiningVoice = false;
+    }
+}
+
+// =====================================================
 // BOT READY
 // =====================================================
 
-client.once(Events.ClientReady, readyClient => {
+client.once(Events.ClientReady, async readyClient => {
     console.log('================================');
     console.log('[BOT] MUG 4 MUG is online!');
     console.log(`[BOT] Logged in as ${readyClient.user.tag}`);
     console.log(`[BOT] Servers: ${readyClient.guilds.cache.size}`);
     console.log(`[BOT] Commands: ${client.commands.size}`);
     console.log('================================');
+
+    await connectToVoice();
 });
-
-// =====================================================
-// KEEP ALIVE / HEALTH CHECK
-// =====================================================
-
-function startKeepAlive() {
-    const url = process.env.RENDER_EXTERNAL_URL;
-
-    if (!url) {
-        console.log('[KEEP ALIVE] No RENDER_EXTERNAL_URL configured.');
-        return;
-    }
-
-    const timer = setInterval(async () => {
-        try {
-            const response = await fetch(`${url}/health`, {
-                signal: AbortSignal.timeout(5000)
-            });
-
-            console.log(`[KEEP ALIVE] Health check: ${response.status}`);
-
-        } catch (error) {
-            console.error('[KEEP ALIVE]', error.message);
-        }
-    }, KEEP_ALIVE_INTERVAL);
-
-    timer.unref();
-
-    console.log('[KEEP ALIVE] Health checks enabled.');
-}
 
 // =====================================================
 // ERROR HANDLING
@@ -258,14 +343,22 @@ process.on('uncaughtException', error => {
 // GRACEFUL SHUTDOWN
 // =====================================================
 
-let shuttingDown = false;
-
 async function shutdown(signal) {
     if (shuttingDown) return;
 
     shuttingDown = true;
 
     console.log(`[SYSTEM] Received ${signal}. Shutting down...`);
+
+    if (reconnectTimer) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = null;
+    }
+
+    if (voiceConnection) {
+        voiceConnection.destroy();
+        voiceConnection = null;
+    }
 
     client.destroy();
 
@@ -289,20 +382,17 @@ process.on('SIGINT', () => shutdown('SIGINT'));
 
 async function startBot() {
     try {
+        console.log('[SYSTEM] Starting MUG 4 MUG...');
+
         loadCommands();
 
         await registerCommands();
-
-        startKeepAlive();
 
         await client.login(TOKEN);
 
     } catch (error) {
         console.error('[STARTUP ERROR]', error);
-
-        server.close(() => {
-            process.exit(1);
-        });
+        process.exit(1);
     }
 }
 
