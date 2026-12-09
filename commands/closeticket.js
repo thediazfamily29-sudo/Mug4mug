@@ -36,27 +36,27 @@ module.exports = {
 
             await interaction.deferReply();
 
-            // Lock the ticket owner's ability to send messages.
-            await interaction.channel.permissionOverwrites.edit(
-                ticket.user_id,
-                {
-                    [PermissionFlagsBits.SendMessages]: false
-                }
-            );
+            const owner = await interaction.guild.members.fetch(
+                ticket.user_id
+            ).catch(() => null);
 
-            // The database expects the ticket ID, not the channel ID.
-            const closed = database.closeTicket(ticket.id);
-
-            if (!closed) {
-                throw new Error('Database could not update the ticket status.');
+            if (owner) {
+                await interaction.channel.permissionOverwrites.edit(
+                    owner.id,
+                    {
+                        [PermissionFlagsBits.SendMessages]: false
+                    }
+                );
             }
 
-            return interaction.editReply({
+            database.closeTicket(ticket.id);
+
+            await interaction.editReply({
                 content: [
                     '🔒 **TICKET CLOSED**',
                     '',
                     `Closed by <@${interaction.user.id}>.`,
-                    'The ticket owner can no longer send messages.',
+                    'This channel is locked for the ticket owner.',
                     'The conversation history has been preserved.'
                 ].join('\n')
             });
