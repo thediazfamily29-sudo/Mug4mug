@@ -3,6 +3,8 @@ require('dotenv').config();
 const express = require('express');
 const fs = require('fs');
 const path = require('path');
+const http = require('http');
+const https = require('https');
 
 const {
     Client,
@@ -31,6 +33,7 @@ const GUILD_ID = process.env.GUILD_ID;
 const VOICE_CHANNEL_ID = process.env.VOICE_CHANNEL_ID;
 
 const RECONNECT_DELAY = 5000;
+const KEEP_ALIVE_INTERVAL = 5 * 60 * 1000;
 
 // =====================================================
 // ENVIRONMENT CHECKS
@@ -38,6 +41,11 @@ const RECONNECT_DELAY = 5000;
 
 if (!TOKEN) {
     console.error('[ERROR] DISCORD_TOKEN is missing.');
+    process.exit(1);
+}
+
+if (!CLIENT_ID) {
+    console.error('[ERROR] CLIENT_ID is missing.');
     process.exit(1);
 }
 
@@ -57,6 +65,8 @@ if (!VOICE_CHANNEL_ID) {
 
 let voiceConnection = null;
 let reconnectTimer = null;
+let keepAliveTimer = null;
+
 let joiningVoice = false;
 let shuttingDown = false;
 
@@ -98,7 +108,61 @@ app.get('/health', (req, res) => {
 
 const server = app.listen(PORT, '0.0.0.0', () => {
     console.log(`[WEB] Health server listening on port ${PORT}`);
+    startKeepAlive();
 });
+
+// =====================================================
+// KEEP ALIVE
+// =====================================================
+
+function startKeepAlive() {
+    if (keepAliveTimer) {
+        clearInterval(keepAliveTimer);
+    }
+
+    const baseUrl = process.env.RENDER_EXTERNAL_URL;
+
+    if (!baseUrl) {
+        console.warn(
+            '[KEEP ALIVE] RENDER_EXTERNAL_URL is missing. Using localhost.'
+        );
+    }
+
+    const url = baseUrl || `http://localhost:${PORT}`;
+    const protocol = url.startsWith('https://') ? https : http;
+
+    console.log('[KEEP ALIVE] Started.');
+    console.log(`[KEEP ALIVE] Checking ${url}/health`);
+
+    keepAliveTimer = setInterval(() => {
+        if (shuttingDown) return;
+
+        const request = protocol.get(
+            `${url}/health`,
+            { timeout: 10000 },
+            response => {
+                console.log(
+                    `[KEEP ALIVE] Health check: ${response.statusCode}`
+                );
+
+                response.resume();
+            }
+        );
+
+        request.on('timeout', () => {
+            request.destroy(
+                new Error('Health check timed out.')
+            );
+        });
+
+        request.on('error', error => {
+            console.error('[KEEP ALIVE ERROR]', error.message);
+        });
+
+    }, KEEP_ALIVE_INTERVAL);
+
+    keepAliveTimer.unref();
+}
 
 // =====================================================
 // LOAD COMMANDS
@@ -134,12 +198,16 @@ function loadCommands() {
             const name = command.data.name;
 
             if (!name) {
-                console.warn(`[COMMANDS] Missing command name in ${file}.`);
+                console.warn(
+                    `[COMMANDS] Missing command name in ${file}.`
+                );
                 continue;
             }
 
             if (client.commands.has(name)) {
-                console.warn(`[COMMANDS] Duplicate command: ${name}`);
+                console.warn(
+                    `[COMMANDS] Duplicate command: ${name}`
+                );
                 continue;
             }
 
@@ -148,7 +216,10 @@ function loadCommands() {
             console.log(`[COMMANDS] Loaded /${name}`);
 
         } catch (error) {
-            console.error(`[COMMANDS] Failed loading ${file}:`, error);
+            console.error(
+                `[COMMANDS] Failed loading ${file}:`,
+                error
+            );
         }
     }
 
@@ -160,13 +231,6 @@ function loadCommands() {
 // =====================================================
 
 async function registerCommands() {
-    if (!CLIENT_ID) {
-        console.warn(
-            '[COMMANDS] CLIENT_ID missing. Registration skipped.'
-        );
-        return;
-    }
-
     const commands = Array.from(client.commands.values())
         .map(command => command.data.toJSON());
 
@@ -221,7 +285,11 @@ client.on(Events.InteractionCreate, async interaction => {
 // =====================================================
 
 function scheduleVoiceReconnect() {
-    if (shuttingDown || reconnectTimer || joiningVoice) {
+    if (
+        shuttingDown ||
+        reconnectTimer ||
+        joiningVoice
+    ) {
         return;
     }
 
@@ -231,6 +299,8 @@ function scheduleVoiceReconnect() {
         reconnectTimer = null;
         connectToVoice();
     }, RECONNECT_DELAY);
+
+    reconnectTimer.unref();
 }
 
 // =====================================================
@@ -238,7 +308,11 @@ function scheduleVoiceReconnect() {
 // =====================================================
 
 async function connectToVoice() {
-    if (shuttingDown || joiningVoice || !client.isReady()) {
+    if (
+        shuttingDown ||
+        joiningVoice ||
+        !client.isReady()
+    ) {
         return;
     }
 
@@ -396,6 +470,11 @@ async function shutdown(signal) {
     if (reconnectTimer) {
         clearTimeout(reconnectTimer);
         reconnectTimer = null;
+    }
+
+    if (keepAliveTimer) {
+        clearInterval(keepAliveTimer);
+        keepAliveTimer = null;
     }
 
     if (voiceConnection) {
