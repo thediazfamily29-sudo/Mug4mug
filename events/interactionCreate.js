@@ -9,7 +9,8 @@ const MODERATOR_COMMANDS = [
     'panel',
     'admin',
     'post',
-    'approve'
+    'approve',
+    'deletechannel'
 ];
 
 // =============================================
