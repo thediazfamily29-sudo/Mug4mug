@@ -1,3 +1,4 @@
+
 const {
     SlashCommandBuilder,
     PermissionFlagsBits
@@ -13,7 +14,7 @@ module.exports = {
 
     async execute(interaction) {
         try {
-            const ticket = database.tickets.getTicketByChannel(
+            const ticket = database.getTicketByChannel(
                 interaction.channel.id
             );
 
@@ -36,27 +37,27 @@ module.exports = {
 
             await interaction.deferReply();
 
-            const owner = await interaction.guild.members.fetch(
-                ticket.user_id
-            ).catch(() => null);
+            // Lock the ticket owner's ability to send messages.
+            await interaction.channel.permissionOverwrites.edit(
+                ticket.user_id,
+                {
+                    [PermissionFlagsBits.SendMessages]: false
+                }
+            );
 
-            if (owner) {
-                await interaction.channel.permissionOverwrites.edit(
-                    owner.id,
-                    {
-                        SendMessages: false
-                    }
-                );
+            // The database expects the ticket ID, not the channel ID.
+            const closed = database.closeTicket(ticket.id);
+
+            if (!closed) {
+                throw new Error('Database could not update the ticket status.');
             }
 
-            database.tickets.closeTicket(ticket.channel_id);
-
-            await interaction.editReply({
+            return interaction.editReply({
                 content: [
                     '🔒 **TICKET CLOSED**',
                     '',
                     `Closed by <@${interaction.user.id}>.`,
-                    'This channel is locked for the ticket owner.',
+                    'The ticket owner can no longer send messages.',
                     'The conversation history has been preserved.'
                 ].join('\n')
             });
