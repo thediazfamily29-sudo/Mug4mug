@@ -174,7 +174,7 @@ function createSubmission(id, exchangeId, userId, attachmentUrl) {
     }
 
     if (
-        ['cancelled', 'published'].includes(exchange.status) ||
+        ['cancelled', 'published', 'closed'].includes(exchange.status) ||
         exchange.published
     ) {
         throw new Error('This exchange is no longer accepting submissions.');
@@ -270,7 +270,7 @@ function getAllReports() {
 }
 
 // =========================================
-// TICKETS
+// SUPPORT TICKETS
 // =========================================
 
 function createTicket(id, guildId, channelId, userId) {
