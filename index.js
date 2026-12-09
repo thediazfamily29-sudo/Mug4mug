@@ -1,3 +1,4 @@
+
 require('dotenv').config();
 
 const express = require('express');
@@ -50,6 +51,15 @@ if (!VOICE_CHANNEL_ID) {
     console.error('[ERROR] VOICE_CHANNEL_ID is missing.');
     process.exit(1);
 }
+
+// =====================================================
+// STATE
+// =====================================================
+
+let voiceConnection = null;
+let reconnectTimer = null;
+let joiningVoice = false;
+let shuttingDown = false;
 
 // =====================================================
 // DISCORD CLIENT
@@ -114,12 +124,20 @@ function loadCommands() {
 
             const command = require(filePath);
 
-            if (!command.data || typeof command.execute !== 'function') {
+            if (
+                !command.data ||
+                typeof command.execute !== 'function'
+            ) {
                 console.warn(`[COMMANDS] Skipped ${file}.`);
                 continue;
             }
 
             const name = command.data.name;
+
+            if (!name) {
+                console.warn(`[COMMANDS] Missing command name in ${file}.`);
+                continue;
+            }
 
             if (client.commands.has(name)) {
                 console.warn(`[COMMANDS] Duplicate command: ${name}`);
@@ -144,7 +162,9 @@ function loadCommands() {
 
 async function registerCommands() {
     if (!CLIENT_ID) {
-        console.warn('[COMMANDS] CLIENT_ID missing. Registration skipped.');
+        console.warn(
+            '[COMMANDS] CLIENT_ID missing. Registration skipped.'
+        );
         return;
     }
 
@@ -153,7 +173,9 @@ async function registerCommands() {
 
     const rest = new REST({ version: '10' }).setToken(TOKEN);
 
-    console.log(`[COMMANDS] Registering ${commands.length} commands...`);
+    console.log(
+        `[COMMANDS] Registering ${commands.length} commands...`
+    );
 
     await rest.put(
         Routes.applicationGuildCommands(CLIENT_ID, GUILD_ID),
@@ -172,8 +194,11 @@ const interactionHandler = require('./events/interactionCreate');
 client.on(Events.InteractionCreate, async interaction => {
     try {
         await interactionHandler(interaction);
+
     } catch (error) {
         console.error('[INTERACTION ERROR]', error);
+
+        if (!interaction.isRepliable()) return;
 
         const response = {
             content: 'Something went wrong. Please try again later.',
@@ -181,12 +206,10 @@ client.on(Events.InteractionCreate, async interaction => {
         };
 
         try {
-            if (interaction.isRepliable()) {
-                if (interaction.deferred || interaction.replied) {
-                    await interaction.followUp(response);
-                } else {
-                    await interaction.reply(response);
-                }
+            if (interaction.deferred || interaction.replied) {
+                await interaction.followUp(response);
+            } else {
+                await interaction.reply(response);
             }
         } catch (replyError) {
             console.error('[REPLY ERROR]', replyError);
@@ -195,16 +218,13 @@ client.on(Events.InteractionCreate, async interaction => {
 });
 
 // =====================================================
-// VOICE CONNECTION MANAGER
+// VOICE RECONNECTION
 // =====================================================
 
-let voiceConnection = null;
-let reconnectTimer = null;
-let joiningVoice = false;
-let shuttingDown = false;
-
 function scheduleVoiceReconnect() {
-    if (shuttingDown || reconnectTimer || joiningVoice) return;
+    if (shuttingDown || reconnectTimer || joiningVoice) {
+        return;
+    }
 
     console.log('[VOICE] Scheduling reconnection...');
 
@@ -214,15 +234,23 @@ function scheduleVoiceReconnect() {
     }, RECONNECT_DELAY);
 }
 
+// =====================================================
+// CONNECT TO VOICE CHANNEL
+// =====================================================
+
 async function connectToVoice() {
-    if (shuttingDown || joiningVoice || !client.isReady()) return;
+    if (shuttingDown || joiningVoice || !client.isReady()) {
+        return;
+    }
 
     joiningVoice = true;
 
     try {
         const guild = await client.guilds.fetch(GUILD_ID);
 
-        const channel = await guild.channels.fetch(VOICE_CHANNEL_ID);
+        const channel = await guild.channels.fetch(
+            VOICE_CHANNEL_ID
+        );
 
         if (
             !channel ||
@@ -233,8 +261,9 @@ async function connectToVoice() {
         }
 
         if (voiceConnection) {
-            voiceConnection.destroy();
+            const oldConnection = voiceConnection;
             voiceConnection = null;
+            oldConnection.destroy();
         }
 
         console.log(`[VOICE] Joining ${channel.name}...`);
@@ -249,50 +278,63 @@ async function connectToVoice() {
 
         voiceConnection = connection;
 
-        connection.on(VoiceConnectionStatus.Ready, () => {
-            console.log(`[VOICE] Connected to ${channel.name}!`);
-        });
+        connection.on(
+            VoiceConnectionStatus.Ready,
+            () => {
+                console.log(
+                    `[VOICE] Connected to ${channel.name}!`
+                );
+            }
+        );
 
-        connection.on(VoiceConnectionStatus.Disconnected, async () => {
-            console.warn('[VOICE] Connection disconnected.');
+        connection.on(
+            VoiceConnectionStatus.Disconnected,
+            async () => {
+                console.warn('[VOICE] Connection disconnected.');
 
-            try {
-                await Promise.race([
-                    entersState(
-                        connection,
-                        VoiceConnectionStatus.Signalling,
-                        10000
-                    ),
-                    entersState(
-                        connection,
-                        VoiceConnectionStatus.Connecting,
-                        10000
-                    ),
-                    entersState(
-                        connection,
-                        VoiceConnectionStatus.Ready,
-                        10000
-                    )
-                ]);
+                try {
+                    await Promise.race([
+                        entersState(
+                            connection,
+                            VoiceConnectionStatus.Signalling,
+                            10000
+                        ),
 
-                console.log('[VOICE] Connection recovered.');
+                        entersState(
+                            connection,
+                            VoiceConnectionStatus.Connecting,
+                            10000
+                        ),
 
-            } catch {
-                if (voiceConnection === connection) {
-                    connection.destroy();
-                    voiceConnection = null;
-                    scheduleVoiceReconnect();
+                        entersState(
+                            connection,
+                            VoiceConnectionStatus.Ready,
+                            10000
+                        )
+                    ]);
+
+                    console.log('[VOICE] Connection recovered.');
+
+                } catch {
+                    if (voiceConnection === connection) {
+                        connection.destroy();
+                        voiceConnection = null;
+                        scheduleVoiceReconnect();
+                    }
                 }
             }
-        });
+        );
 
-        connection.on(VoiceConnectionStatus.Destroyed, () => {
-            if (voiceConnection === connection) {
-                voiceConnection = null;
+        connection.on(
+            VoiceConnectionStatus.Destroyed,
+            () => {
+                if (voiceConnection === connection) {
+                    voiceConnection = null;
+                }
+
+                scheduleVoiceReconnect();
             }
-
-            scheduleVoiceReconnect();
-        });
+        );
 
         connection.on('error', error => {
             console.error('[VOICE ERROR]', error);
@@ -348,7 +390,9 @@ async function shutdown(signal) {
 
     shuttingDown = true;
 
-    console.log(`[SYSTEM] Received ${signal}. Shutting down...`);
+    console.log(
+        `[SYSTEM] Received ${signal}. Shutting down...`
+    );
 
     if (reconnectTimer) {
         clearTimeout(reconnectTimer);
