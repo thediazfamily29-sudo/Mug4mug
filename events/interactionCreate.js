@@ -1,3 +1,4 @@
+
 const { isModerator } = require('../handlers/moderation');
 const exchange = require('../handlers/exchange');
 
@@ -9,8 +10,7 @@ const MODERATOR_COMMANDS = [
     'panel',
     'admin',
     'post',
-    'approve',
-    'closeticket'
+    'approve'
 ];
 
 // =============================================
@@ -20,10 +20,7 @@ const MODERATOR_COMMANDS = [
 module.exports = async function interactionCreate(interaction) {
     try {
 
-        // =====================================
         // SLASH COMMANDS
-        // =====================================
-
         if (interaction.isChatInputCommand()) {
             const command = interaction.client.commands.get(
                 interaction.commandName
@@ -48,28 +45,18 @@ module.exports = async function interactionCreate(interaction) {
             return await command.execute(interaction);
         }
 
-        // =====================================
         // MEMBER SELECTION MENU
-        // =====================================
-
         if (
             interaction.isUserSelectMenu() &&
             interaction.customId === 'mug_select_member'
         ) {
             const targetId = interaction.values[0];
-
             const target = await interaction.client.users.fetch(targetId);
 
-            return await exchange.createRequest(
-                interaction,
-                target
-            );
+            return await exchange.createRequest(interaction, target);
         }
 
-        // =====================================
         // BUTTON INTERACTIONS
-        // =====================================
-
         if (interaction.isButton()) {
 
             if (interaction.customId === 'mug_cancel') {
