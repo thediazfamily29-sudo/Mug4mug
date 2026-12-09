@@ -1,4 +1,3 @@
-
 const { isModerator } = require('../handlers/moderation');
 const exchange = require('../handlers/exchange');
 
