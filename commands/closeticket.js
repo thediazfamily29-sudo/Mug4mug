@@ -15,32 +15,33 @@ module.exports = {
         try {
             if (!interaction.guild || !interaction.channel) {
                 return interaction.reply({
-                    content: 'Use this command inside a ticket channel.',
+                    content: 'Use this command inside a ticket or exchange channel.',
                     ephemeral: true
                 });
             }
 
             const channelId = interaction.channel.id;
 
-            // Check both ticket systems.
+            // Find the channel in both database systems.
             const ticket = database.getTicketByChannel(channelId);
             const exchange = database.getExchange(channelId);
 
             if (!ticket && !exchange) {
                 return interaction.reply({
-                    content: 'This channel is not a registered support ticket or MUG 4 MUG exchange.',
+                    content: 'This channel is not registered as a support ticket or MUG 4 MUG exchange.',
                     ephemeral: true
                 });
             }
 
+            // Check permissions.
             const moderator = isModerator(interaction.member);
 
-            // Check whether the user owns or participates in this channel.
             const isTicketOwner =
-                ticket && ticket.user_id === interaction.user.id;
+                Boolean(ticket) &&
+                ticket.user_id === interaction.user.id;
 
             const isExchangeParticipant =
-                exchange &&
+                Boolean(exchange) &&
                 [exchange.user1, exchange.user2].includes(interaction.user.id);
 
             if (!moderator && !isTicketOwner && !isExchangeParticipant) {
@@ -50,8 +51,8 @@ module.exports = {
                 });
             }
 
-            // Check whether it is already closed.
-            if (ticket && ticket.status === 'closed') {
+            // Check whether the channel is already closed.
+            if (ticket && ticket.status !== 'open') {
                 return interaction.reply({
                     content: 'This support ticket is already closed.',
                     ephemeral: true
@@ -68,9 +69,48 @@ module.exports = {
                 });
             }
 
-            await interaction.deferReply({ ephemeral: true });
+            await interaction.deferReply({
+                ephemeral: true
+            });
 
-            // Announce closure before locking participants.
+            // Lock the ticket owner.
+            if (ticket) {
+                await interaction.channel.permissionOverwrites.edit(
+                    ticket.user_id,
+                    {
+                        [PermissionFlagsBits.SendMessages]: false
+                    }
+                );
+
+                const closed = database.closeTicket(ticket.id);
+
+                if (!closed) {
+                    throw new Error('The support ticket could not be marked closed in the database.');
+                }
+            }
+
+            // Lock both exchange participants.
+            if (exchange) {
+                for (const userId of [exchange.user1, exchange.user2]) {
+                    await interaction.channel.permissionOverwrites.edit(
+                        userId,
+                        {
+                            [PermissionFlagsBits.SendMessages]: false
+                        }
+                    );
+                }
+
+                const updated = database.updateExchange(
+                    exchange.id,
+                    'closed'
+                );
+
+                if (!updated || updated.status !== 'closed') {
+                    throw new Error('The exchange could not be marked closed in the database.');
+                }
+            }
+
+            // Announce the closure.
             await interaction.channel.send({
                 content: [
                     '🔒 **CHANNEL CLOSED**',
@@ -84,41 +124,15 @@ module.exports = {
                 }
             });
 
-            // Lock the regular support ticket owner.
-            if (ticket) {
-                await interaction.channel.permissionOverwrites.edit(
-                    ticket.user_id,
-                    {
-                        [PermissionFlagsBits.SendMessages]: false
-                    }
-                );
-
-                database.closeTicket(ticket.id);
-            }
-
-            // Lock BOTH MUG 4 MUG exchange participants.
-            if (exchange) {
-                for (const userId of [exchange.user1, exchange.user2]) {
-                    await interaction.channel.permissionOverwrites.edit(
-                        userId,
-                        {
-                            [PermissionFlagsBits.SendMessages]: false
-                        }
-                    );
-                }
-
-                database.updateExchange(channelId, 'closed');
-            }
-
             return interaction.editReply({
-                content: 'The channel has been successfully closed and locked. Its history has been preserved.'
+                content: 'Successfully closed and locked this channel. Its history has been preserved.'
             });
 
         } catch (error) {
             console.error('[CLOSE TICKET ERROR]', error);
 
             const response = {
-                content: 'Could not close this channel. Please contact a moderator.',
+                content: 'I could not fully close this channel. Please check the bot permissions and Render logs.',
                 ephemeral: true
             };
 
