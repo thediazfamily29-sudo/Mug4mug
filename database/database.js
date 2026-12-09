@@ -73,7 +73,7 @@ db.exec(`
 function addColumnIfMissing(table, column, definition) {
     const columns = db.prepare(
         `PRAGMA table_info(${table})`
-    ).all().map(item => item.name);
+    ).all().map(row => row.name);
 
     if (!columns.includes(column)) {
         db.exec(
@@ -121,7 +121,9 @@ function updateExchange(id, status) {
     }
 
     db.prepare(`
-        UPDATE exchanges SET status = ? WHERE id = ?
+        UPDATE exchanges
+        SET status = ?
+        WHERE id = ?
     `).run(status, id);
 
     return getExchange(id);
@@ -129,7 +131,9 @@ function updateExchange(id, status) {
 
 function approveExchange(id) {
     db.prepare(`
-        UPDATE exchanges SET approved = 1 WHERE id = ?
+        UPDATE exchanges
+        SET approved = 1
+        WHERE id = ?
     `).run(id);
 
     return getExchange(id);
@@ -186,7 +190,10 @@ function createSubmission(id, exchangeId, userId, attachmentUrl) {
 
     db.prepare(`
         INSERT INTO submissions (
-            id, exchange_id, user_id, attachment_url
+            id,
+            exchange_id,
+            user_id,
+            attachment_url
         )
         VALUES (?, ?, ?, ?)
     `).run(id, exchangeId, userId, attachmentUrl);
@@ -203,7 +210,8 @@ function getSubmission(exchangeId, userId) {
 
 function getSubmissionById(id) {
     return db.prepare(`
-        SELECT * FROM submissions WHERE id = ?
+        SELECT * FROM submissions
+        WHERE id = ?
     `).get(id) || null;
 }
 
@@ -328,6 +336,7 @@ function closeTicket(id) {
 // =========================================
 
 const DatabaseAPI = {
+    // Exchanges
     createExchange,
     getExchange,
     updateExchange,
@@ -336,6 +345,7 @@ const DatabaseAPI = {
     deleteExchange,
     getAllExchanges,
 
+    // Submissions
     createSubmission,
     getSubmission,
     getSubmissionById,
@@ -344,16 +354,19 @@ const DatabaseAPI = {
     removePublicationConsent,
     approveSubmission,
 
+    // Reports
     createReport,
     getReport,
     getAllReports,
 
+    // Tickets
     createTicket,
     getTicket,
     getTicketByChannel,
     getOpenTicketForUser,
     closeTicket,
 
+    // Close database connection
     close() {
         if (db.open) {
             db.close();
