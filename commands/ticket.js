@@ -4,6 +4,7 @@ const {
     PermissionFlagsBits
 } = require('discord.js');
 
+const { randomUUID } = require('crypto');
 const database = require('../database/database');
 
 module.exports = {
@@ -33,8 +34,11 @@ module.exports = {
         let ticketChannel;
 
         try {
-            const existingTicket = database.tickets
-                .getOpenTicketForUser(interaction.user.id);
+            // Check for an existing ticket using BOTH IDs.
+            const existingTicket = database.tickets.getOpenTicketForUser(
+                interaction.guild.id,
+                interaction.user.id
+            );
 
             if (existingTicket) {
                 return interaction.editReply({
@@ -89,7 +93,9 @@ module.exports = {
                 topic: `Private support ticket for ${interaction.user.tag}`
             });
 
+            // Save ticket with all four required arguments.
             database.tickets.createTicket(
+                randomUUID(),
                 interaction.guild.id,
                 ticketChannel.id,
                 interaction.user.id
@@ -97,7 +103,7 @@ module.exports = {
 
             await ticketChannel.send({
                 content: [
-                    `**MUG 4 MUG SUPPORT TICKET**`,
+                    '**MUG 4 MUG SUPPORT TICKET**',
                     '',
                     `Welcome <@${interaction.user.id}>!`,
                     '',
